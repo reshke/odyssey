@@ -1353,6 +1353,52 @@ Usage:
             f"freed={total_gc}\n")
 
 
+class ODHashmapStats(gdb.Command):
+    """Show capacity and freelist retention for an Odyssey hashmap.
+
+Usage: od-hashmap-stats <hashmap-expression>
+
+Example:
+    od-hashmap-stats current_global->instance->clients_by_key->hm
+"""
+
+    def __init__(self):
+        super(ODHashmapStats, self).__init__(
+            "od-hashmap-stats", gdb.COMMAND_DATA, gdb.COMPLETE_EXPRESSION)
+
+    def invoke(self, args, _):
+        expr = args.strip()
+        if not expr:
+            gdb.write(
+                "Usage: od-hashmap-stats <hashmap-expression>\n",
+                stream=gdb.STDLOG)
+            return
+
+        try:
+            ptr = gdb.parse_and_eval(expr)
+            if ptr.type.code != gdb.TYPE_CODE_PTR:
+                ptr = ptr.cast(GDB_MM_HASHMAP_POINTER_TYPE)
+            if int(ptr) == 0:
+                gdb.write("hashmap pointer is NULL\n", stream=gdb.STDLOG)
+                return
+
+            hm = ptr.dereference()
+            nfree = int(hm["nfree"])
+            nfree_max = int(hm["nfree_max"])
+            kvpsize = int(hm["kvpsize"])
+            nbuckets = int(hm["nbuckets"])
+            bucket_size = int(GDB_MM_HASHMAP_BUCKET_TYPE.sizeof)
+        except gdb.error as error:
+            gdb.write(f"Can't read hashmap: {error}\n", stream=gdb.STDLOG)
+            return
+
+        gdb.write(
+            f"mm_hashmap_t @ {int(ptr):#x}: nbuckets={nbuckets} "
+            f"bucket_bytes={nbuckets * bucket_size} kvpsize={kvpsize}\n"
+            f"freelist={nfree}/{nfree_max} "
+            f"free_kvp_bytes~={nfree * kvpsize}\n")
+
+
 class MMMallocStats(gdb.Command):
     """Show MM_MEM_PROF allocation/free counters by machine and coroutine.
 
@@ -1473,6 +1519,7 @@ ODClientCoroutines()
 ODListCurrentServers()
 ODHashmapPrint()
 MMMessageCache()
+ODHashmapStats()
 MMMallocStats()
 
 gdb.write('done.\n', stream=gdb.STDLOG)
