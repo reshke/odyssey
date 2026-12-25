@@ -30,6 +30,10 @@ MM_SELF_VARIABLE_NAME = "mm_self"
 
 # see machine.h
 MM_MACHINE_SCHEDULER_FIELD_NAME = "scheduler"
+MM_MACHINE_TYPE_NAME = "struct mm_machine"
+MM_MACHINE_LINK_FIELD_NAME = "link"
+MM_MSG_TYPE_NAME = "struct mm_msg"
+MM_MSG_LINK_FIELD_NAME = "link"
 
 # see scheduler.h
 MM_SCHEDULER_CURRENT_FIELD_NAME = "current"
@@ -62,6 +66,10 @@ OD_SERVER_STATE_FIELD_NAME = "state"
 GDB_CHAR_POINTER_TYPE = gdb.lookup_type("char").pointer()
 GDB_MM_COROUTINE_TYPE = gdb.lookup_type(MM_COROUTINE_TYPE_NAME)
 GDB_MM_COROUTINE_POINTER_TYPE = GDB_MM_COROUTINE_TYPE.pointer()
+GDB_MM_MACHINE_TYPE = gdb.lookup_type(MM_MACHINE_TYPE_NAME)
+GDB_MM_MSG_TYPE = gdb.lookup_type(MM_MSG_TYPE_NAME)
+GDB_MM_LIST_TYPE = gdb.lookup_type("struct mm_list")
+GDB_MM_LIST_POINTER_TYPE = GDB_MM_LIST_TYPE.pointer()
 
 GDB_OD_CLIENT_PTR_TYPE = gdb.lookup_type("od_client_t").pointer()
 GDB_OD_SERVER_PTR_TYPE = gdb.lookup_type("od_server_t").pointer()
@@ -104,6 +112,40 @@ def mm_get_field_offset(element_type, field_name):
 
     raise KeyError(
         f'{field_name} field not found in type {element_type}')
+
+
+def mm_read_cstring(pointer):
+    if int(pointer) == 0:
+        return "<unnamed>"
+    try:
+        return pointer.cast(GDB_CHAR_POINTER_TYPE).string()
+    except gdb.error:
+        return "<unreadable>"
+
+
+def mm_iterate_linked_list(list_head, element_type, link_field, limit=1000000):
+    """Yield elements embedded in an mm_list_t ring."""
+    element_pointer_type = element_type.pointer()
+    link_offset = mm_get_field_offset(element_type, link_field)
+    head_address = int(list_head)
+    link_address = int(list_head.dereference()[MM_LIST_NEXT_FIELD_NAME])
+    visited = 0
+
+    while link_address != head_address:
+        visited += 1
+        if visited > limit:
+            raise gdb.error("list appears to be corrupt")
+
+        element_address = link_address - link_offset
+        element = gdb.Value(element_address).cast(
+            element_pointer_type
+        ).dereference()
+        yield element
+        link_address = int(
+            gdb.Value(link_address)
+            .cast(GDB_MM_LIST_POINTER_TYPE)
+            .dereference()[MM_LIST_NEXT_FIELD_NAME]
+        )
 
 
 def get_mm_coroutine_link_offset():
@@ -1214,6 +1256,213 @@ class ODHashmapPrint(gdb.Command):
         gdb.write(f"total entries: {count}\n")
 
 
+class MMMessageCache(gdb.Command):
+    """Show per-machine cached message count and buffer capacity.
+
+Usage:
+    info msgcache                   summary for all machines
+    info msgcache --details         print every cached message buffer
+    info msgcache worker            filter by machine-name substring
+    info msgcache --details worker  detailed output for worker machines
+"""
+
+    def __init__(self):
+        super(MMMessageCache, self).__init__(
+            "info msgcache", gdb.COMMAND_DATA, gdb.COMPLETE_EXPRESSION)
+
+    def invoke(self, args, _):
+        argv = gdb.string_to_argv(args)
+        details = "--details" in argv
+        filters = [arg for arg in argv if arg != "--details"]
+        if len(filters) > 1:
+            gdb.write(
+                "Usage: info msgcache [--details] [machine-name-substring]\n",
+                stream=gdb.STDLOG)
+            return
+        name_filter = filters[0] if filters else None
+
+        try:
+            manager = gdb.parse_and_eval("machinarium.machine_mgr")
+        except gdb.error as error:
+            gdb.write(
+                f"Can't read machinarium.machine_mgr: {error}\n",
+                stream=gdb.STDLOG)
+            return
+
+        machine_head = manager["list"].address
+        total_count = 0
+        total_size = 0
+        total_allocated = 0
+        total_gc = 0
+        shown = 0
+
+        gdb.write(
+            "id   machine              cached  cache_bytes  allocated  freed\n")
+
+        for machine in mm_iterate_linked_list(
+            machine_head, GDB_MM_MACHINE_TYPE, MM_MACHINE_LINK_FIELD_NAME,
+            100000):
+            name = mm_read_cstring(machine["name"])
+            if name_filter and name_filter not in name:
+                continue
+
+            cache = machine["msg_cache"]
+            count = int(cache["count"])
+            size = int(cache["size"])
+            allocated = int(cache["count_allocated"])
+            gc = int(cache["count_gc"])
+
+            gdb.write(
+                f"{int(machine['id']):<4} {name[:20]:<20} {count:>6} "
+                f"{size:>12} {allocated:>10} {gc:>7}\n")
+            total_count += count
+            total_size += size
+            total_allocated += allocated
+            total_gc += gc
+            shown += 1
+
+            if not details:
+                continue
+
+            cache_head = cache["list"].address
+            enumerated = 0
+            for msg in mm_iterate_linked_list(
+                cache_head, GDB_MM_MSG_TYPE, MM_MSG_LINK_FIELD_NAME):
+                enumerated += 1
+                data = msg["data"]
+                start = int(data["start"])
+                pos = int(data["pos"])
+                end = int(data["end"])
+                capacity = end - start if start and end else 0
+                used = pos - start if start and pos else 0
+
+                gdb.write(
+                    f"  msg={int(msg.address):#x} type={int(msg['type'])} "
+                    f"refs={int(msg['refs'])} owner={int(msg['machine_id'])} "
+                    f"capacity={capacity} used_at_free={used} "
+                    f"data={start:#x}\n")
+
+            if enumerated != count:
+                gdb.write(
+                    f"  warning: cache count says {count}, "
+                    f"list contains {enumerated}\n")
+
+        gdb.write(
+            f"TOTAL machines={shown} cached={total_count} "
+            f"cache_bytes={total_size} allocated={total_allocated} "
+            f"freed={total_gc}\n")
+
+
+class MMMallocStats(gdb.Command):
+    """Show MM_MEM_PROF allocation/free counters by machine and coroutine.
+
+Usage: info mmalloc [machine-name-substring]
+
+Requires a build with MM_MEM_PROF (make build_relmemprof). Counters cover
+mm_malloc/mm_realloc and are attributed to the currently running coroutine,
+not allocation sites. For call stacks, use USE_TCMALLOC_PROFILE=ON and set
+HEAPPROFILE when starting Odyssey; those profiles are written separately.
+"""
+
+    def __init__(self):
+        super(MMMallocStats, self).__init__(
+            "info mmalloc", gdb.COMMAND_DATA, gdb.COMPLETE_EXPRESSION)
+
+    def invoke(self, args, _):
+        argv = gdb.string_to_argv(args)
+        if len(argv) > 1:
+            gdb.write(
+                "Usage: info mmalloc [machine-name-substring]\n",
+                stream=gdb.STDLOG)
+            return
+        name_filter = argv[0] if argv else None
+
+        has_profile_counters = any(
+            field.name == "allocated_bytes"
+            for field in GDB_MM_MACHINE_TYPE.fields())
+        if not has_profile_counters:
+            gdb.write(
+                "MM_MEM_PROF counters are absent; rebuild with "
+                "make build_relmemprof and reproduce the workload.\n")
+            return
+
+        try:
+            manager = gdb.parse_and_eval("machinarium.machine_mgr")
+        except gdb.error as error:
+            gdb.write(
+                f"Can't read machinarium.machine_mgr: {error}\n",
+                stream=gdb.STDLOG)
+            return
+
+        machine_head = manager["list"].address
+        total_allocated = 0
+        total_freed = 0
+        shown = 0
+        gdb.write("id   machine              allocated      freed         net\n")
+
+        for machine in mm_iterate_linked_list(
+            machine_head, GDB_MM_MACHINE_TYPE, MM_MACHINE_LINK_FIELD_NAME,
+            100000):
+            name = mm_read_cstring(machine["name"])
+            if name_filter and name_filter not in name:
+                continue
+
+            machine_allocated = int(machine["allocated_bytes"])
+            machine_freed = int(machine["freed_bytes"])
+            gdb.write(
+                f"{int(machine['id']):<4} {name[:20]:<20} "
+                f"{machine_allocated:>12} {machine_freed:>12} "
+                f"{machine_allocated - machine_freed:>12}\n")
+            total_allocated += machine_allocated
+            total_freed += machine_freed
+            shown += 1
+
+            scheduler = machine[MM_MACHINE_SCHEDULER_FIELD_NAME]
+            main_coro = scheduler["main"]
+            main_allocated = int(
+                main_coro[MM_COROUTINE_ALLOCATED_BYTES_FIELD_NAME])
+            main_freed = int(
+                main_coro[MM_COROUTINE_FREED_BYTES_FIELD_NAME])
+            if main_allocated or main_freed:
+                gdb.write(
+                    f"  main coroutine   {main_allocated:>12} "
+                    f"{main_freed:>12} "
+                    f"{main_allocated - main_freed:>12}\n")
+                total_allocated += main_allocated
+                total_freed += main_freed
+
+            for list_name in (MM_SCHEDULER_LIST_ACTIVE_FIELD_NAME,
+                              MM_SCHEDULER_LIST_READY_FIELD_NAME):
+                coro_head = scheduler[list_name].address
+                count_field = (
+                    MM_SCHEDULER_COUNT_ACTIVE_FIELD_NAME
+                    if list_name == MM_SCHEDULER_LIST_ACTIVE_FIELD_NAME
+                    else MM_SCHEDULER_COUNT_READY_FIELD_NAME)
+                for coroutine in mm_iterate_coroutines_list(
+                    coro_head, int(scheduler[count_field])):
+                    coro_id = int(
+                        coroutine[MM_COROUTINE_ID_FIELD_NAME])
+                    coro_allocated = int(
+                        coroutine[MM_COROUTINE_ALLOCATED_BYTES_FIELD_NAME])
+                    coro_freed = int(
+                        coroutine[MM_COROUTINE_FREED_BYTES_FIELD_NAME])
+                    coro_name = coroutine[
+                        MM_COROUTINE_NAME_FIELD_NAME].string()
+                    if not coro_name:
+                        coro_name = list_name[5:]
+                    gdb.write(
+                        f"  coro {coro_id:<6} "
+                        f"{coro_name[:16]:<16} {coro_allocated:>12} "
+                        f"{coro_freed:>12} "
+                        f"{coro_allocated - coro_freed:>12}\n")
+                    total_allocated += coro_allocated
+                    total_freed += coro_freed
+
+        gdb.write(
+            f"TOTAL machines={shown} allocated={total_allocated} "
+            f"freed={total_freed} net={total_allocated - total_freed}\n")
+
+
 MMCoroutines()
 MMCoroutineCmd()
 IgnoreErrorsCmd()
@@ -1223,5 +1472,7 @@ ODGetFieldOffset()
 ODClientCoroutines()
 ODListCurrentServers()
 ODHashmapPrint()
+MMMessageCache()
+MMMallocStats()
 
 gdb.write('done.\n', stream=gdb.STDLOG)
