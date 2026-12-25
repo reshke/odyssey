@@ -48,6 +48,30 @@ typedef enum {
 
 const char *od_rule_conn_type_to_str(od_rule_conn_type_t ct);
 
+/*
+ * X-macro proof of concept: these fields are declared and compared from one
+ * list. Add the field type and comparison policy here, not in two places.
+ */
+#define OD_RULE_COMPARE_KEY_FIELDS(FIELD)       \
+	FIELD(int, db_is_default, SCALAR, NULL) \
+	FIELD(int, user_is_default, SCALAR, NULL)
+#define OD_RULE_COMPARE_MATCH_FIELDS(FIELD)                 \
+	FIELD(od_rule_role_type_t, user_role, SCALAR, NULL) \
+	FIELD(od_rule_conn_type_t, conn_type, SCALAR, NULL)
+#define OD_RULE_COMPARE_AUTH_FIELDS(FIELD) FIELD(char *, password, STRING, NULL)
+#define OD_RULE_COMPARE_STORAGE_FIELDS(FIELD) \
+	FIELD(od_rule_storage_t *, storage, CUSTOM, od_rules_storage_compare)
+#define OD_RULE_COMPARE_POOL_FIELDS(FIELD) \
+	FIELD(od_rule_pool_t *, pool, CUSTOM, od_rule_pool_compare)
+#define OD_RULE_COMPARE_FIELDS(FIELD)         \
+	OD_RULE_COMPARE_KEY_FIELDS(FIELD)     \
+	OD_RULE_COMPARE_MATCH_FIELDS(FIELD)   \
+	OD_RULE_COMPARE_AUTH_FIELDS(FIELD)    \
+	OD_RULE_COMPARE_STORAGE_FIELDS(FIELD) \
+	OD_RULE_COMPARE_POOL_FIELDS(FIELD)
+
+#define OD_RULE_DECLARE_FIELD(type, name, kind, compare) type name;
+
 typedef struct {
 	od_rule_t *rule;
 	machine_wait_flag_t *done_flag;
@@ -114,17 +138,16 @@ struct od_rule {
 	/* id */
 	char *db_name;
 	int db_name_len;
-	int db_is_default;
+	OD_RULE_COMPARE_KEY_FIELDS(OD_RULE_DECLARE_FIELD)
 	char *user_name;
 	int user_name_len;
-	int user_is_default;
 	od_address_range_t address_range;
-	od_rule_role_type_t user_role;
-	od_rule_conn_type_t conn_type;
+	OD_RULE_COMPARE_MATCH_FIELDS(OD_RULE_DECLARE_FIELD)
 
 	/* auth */
 	char *auth;
 	od_rule_auth_type_t auth_mode;
+	OD_RULE_COMPARE_AUTH_FIELDS(OD_RULE_DECLARE_FIELD)
 	char *auth_query;
 	char *auth_query_db;
 	char *auth_query_user;
@@ -153,13 +176,12 @@ struct od_rule {
 
 	char *auth_module;
 
-	char *password;
 	int password_len;
 
 	/* path to .pgpass file containing passwords */
 	char *password_pgpass;
 
-	od_rule_storage_t *storage;
+	OD_RULE_COMPARE_STORAGE_FIELDS(OD_RULE_DECLARE_FIELD)
 	char *storage_name;
 	char *storage_db;
 
@@ -170,7 +192,7 @@ struct od_rule {
 	int storage_password_len;
 
 	/* pool */
-	od_rule_pool_t *pool;
+	OD_RULE_COMPARE_POOL_FIELDS(OD_RULE_DECLARE_FIELD)
 	int catchup_timeout;
 	int catchup_checks;
 
@@ -230,6 +252,8 @@ struct od_rule {
 	machine_wait_flag_t *group_checker_online;
 	machine_wait_flag_t *group_checker_finished;
 };
+
+#undef OD_RULE_DECLARE_FIELD
 
 /*
  * Watchdog coroutine that was signalled offline during a rules/storages

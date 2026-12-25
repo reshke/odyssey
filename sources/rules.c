@@ -1386,35 +1386,29 @@ int od_rules_storage_compare(od_rule_storage_t *a, od_rule_storage_t *b)
 	return 1;
 }
 
+static inline int od_rules_nullable_string_equal(const char *a, const char *b)
+{
+	if (a == NULL || b == NULL) {
+		return a == b;
+	}
+	return strcmp(a, b) == 0;
+}
+
+#define OD_RULE_COMPARE_APPLY(type, field, kind, compare) \
+	OD_RULE_COMPARE_##kind(a, b, field, compare)
+#define OD_RULE_COMPARE_SCALAR(a, b, field, compare) \
+	if (a->field != b->field)                    \
+		return 0;
+#define OD_RULE_COMPARE_STRING(a, b, field, compare)             \
+	if (!od_rules_nullable_string_equal(a->field, b->field)) \
+		return 0;
+#define OD_RULE_COMPARE_CUSTOM(a, b, field, compare) \
+	if (!compare(a->field, b->field))            \
+		return 0;
+
 int od_rules_rule_compare(od_rule_t *a, od_rule_t *b)
 {
-	/* db default */
-	if (a->db_is_default != b->db_is_default) {
-		return 0;
-	}
-
-	/* user default */
-	if (a->user_is_default != b->user_is_default) {
-		return 0;
-	}
-
-	if (a->conn_type != b->conn_type) {
-		return 0;
-	}
-
-	/* password */
-	if (a->password && b->password) {
-		if (strcmp(a->password, b->password) != 0) {
-			return 0;
-		}
-	} else if (a->password || b->password) {
-		return 0;
-	}
-
-	/* role */
-	if (a->user_role != b->user_role) {
-		return 0;
-	}
+	OD_RULE_COMPARE_FIELDS(OD_RULE_COMPARE_APPLY)
 
 	/* quantiles changed */
 	if (a->quantiles_count == b->quantiles_count) {
@@ -1484,10 +1478,6 @@ int od_rules_rule_compare(od_rule_t *a, od_rule_t *b)
 		return 0;
 	}
 
-	if (!od_rules_storage_compare(a->storage, b->storage)) {
-		return 0;
-	}
-
 	/* storage_db */
 	if (a->storage_db && b->storage_db) {
 		if (strcmp(a->storage_db, b->storage_db) != 0) {
@@ -1512,11 +1502,6 @@ int od_rules_rule_compare(od_rule_t *a, od_rule_t *b)
 			return 0;
 		}
 	} else if (a->storage_password || b->storage_password) {
-		return 0;
-	}
-
-	/* pool */
-	if (!od_rule_pool_compare(a->pool, b->pool)) {
 		return 0;
 	}
 
@@ -1592,6 +1577,11 @@ int od_rules_rule_compare(od_rule_t *a, od_rule_t *b)
 
 	return 1;
 }
+
+#undef OD_RULE_COMPARE_APPLY
+#undef OD_RULE_COMPARE_SCALAR
+#undef OD_RULE_COMPARE_STRING
+#undef OD_RULE_COMPARE_CUSTOM
 
 int od_rules_rule_compare_to_drop(od_rule_t *a, od_rule_t *b)
 {
