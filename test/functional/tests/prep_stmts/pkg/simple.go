@@ -79,6 +79,10 @@ func prep() {
 }
 
 func main() {
+	if err := runDeferredBeginPstmtE2E(); err != nil {
+		log.Fatal(err)
+	}
+	log.Println("deferred BEGIN prepared statement E2E passed")
 
 	for range 10 {
 		var wg sync.WaitGroup
