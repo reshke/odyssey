@@ -1212,12 +1212,12 @@ plan_error_tx_bind(od_xplan_t *xp, od_client_t *client, machine_msg_t *msg)
 	(void)portal_name_len;
 
 	/*
-	 * only the committed client map is consulted and no deltas are
-	 * planned: the backend will not create anything until ROLLBACK
-	 * (Parse is rejected with 25P02), so the maps must stay intact
+	 * Include Parse deltas earlier in this batch: PostgreSQL accepts a
+	 * Parse for transaction control statements such as ROLLBACK even
+	 * while the transaction is failed.
 	 */
-	od_pstmt_t *pstmt = od_client_get_pstmt_hash(
-		client, pstmt_name,
+	od_pstmt_t *pstmt = plan_client_get_pstmt(
+		xp, client, pstmt_name,
 		od_hm_name_hash(pstmt_name, pstmt_name_len));
 	if (pstmt == NULL) {
 		/*
@@ -1264,8 +1264,8 @@ plan_error_tx_describe(od_xplan_t *xp, od_client_t *client, machine_msg_t *msg)
 						 NULL /* no rewrite */);
 	}
 
-	od_pstmt_t *pstmt = od_client_get_pstmt_hash(
-		client, pstmt_name,
+	od_pstmt_t *pstmt = plan_client_get_pstmt(
+		xp, client, pstmt_name,
 		od_hm_name_hash(pstmt_name, pstmt_name_len));
 	if (pstmt == NULL) {
 		return xplan_append_fwd_no_delta(xp, msg,
@@ -1299,6 +1299,9 @@ static od_frontend_status_t plan_error_tx(od_xplan_t *xp, od_relay_t *relay)
 			status = xplan_append_deferred_begin(xp, msg);
 		} else {
 			switch (msg_fe_type(msg)) {
+			case KIWI_FE_PARSE:
+				status = plan_parse(relay, xp, m);
+				break;
 			case KIWI_FE_BIND:
 				status = plan_error_tx_bind(xp, client, msg);
 				break;
