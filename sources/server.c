@@ -47,6 +47,11 @@ void od_server_free(od_server_t *server)
 		od_server_pstmts_free(server);
 	}
 	od_scram_state_free(&server->scram_state);
+	if (server->offline_close_route != NULL) {
+		atomic_fetch_sub(&server->offline_close_route->offline_server_closes,
+				 1);
+		server->offline_close_route = NULL;
+	}
 	od_free(server);
 }
 
@@ -102,6 +107,13 @@ void od_server_set_pool_state(od_server_t *server, od_server_state_t state)
 {
 	od_server_pool_t *pool;
 	pool = od_server_pool(server);
+
+	if (state == OD_SERVER_UNDEF && server->state != OD_SERVER_UNDEF &&
+	    server->offline && server->route != NULL &&
+	    server->offline_close_route == NULL) {
+		server->offline_close_route = server->route;
+		atomic_fetch_add(&server->route->offline_server_closes, 1);
+	}
 
 	od_pg_server_pool_set(pool, server, state);
 

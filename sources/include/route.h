@@ -35,6 +35,8 @@ void od_route_pswd_unref(od_route_pswd_t *p);
 struct od_route {
 	od_rule_t *rule;
 	od_route_id_t id;
+	/* Offline servers removed from the pool but not yet closed. */
+	atomic_uint_fast64_t offline_server_closes;
 
 	od_stat_t stats;
 	od_stat_t stats_prev;
@@ -185,6 +187,7 @@ static inline int od_route_init(od_route_t *route,
 {
 	route->rule = NULL;
 	route->tcp_connections = 0;
+	atomic_init(&route->offline_server_closes, 0);
 
 	od_route_id_init(&route->id);
 

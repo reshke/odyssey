@@ -34,6 +34,8 @@ static const od_console_keyword_t keywords[] = {
 
 	/* drop targets */
 	{ "servers", KW_SERVERS },
+	{ "with", KW_WITH },
+	{ "wait", KW_WAIT },
 
 	/* set helpers */
 	{ "to", KW_TO },

@@ -18,8 +18,10 @@ Set storage type to use. Supported types:
 
 `type "remote"`
 
-Local console supports RELOAD, SHOW, KILL_CLIENT, DROP SERVERS [storage] and
-RECONNECT [storage] commands.
+Local console supports RELOAD, SHOW, KILL_CLIENT, DROP SERVERS [storage]
+[WITH (WAIT)] and RECONNECT [storage] commands. `WITH (WAIT)` waits until the
+dropped server connections close, including connections currently used by
+clients.
 
 ## **host**
 *string*

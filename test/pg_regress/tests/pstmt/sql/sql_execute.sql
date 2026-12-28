@@ -12,8 +12,7 @@ EXECUTE "MixedCase";
 
 -- A different backend has to receive the saved protocol Parse first.
 select pg_backend_pid() as old_pid \gset
-\! psql "host=localhost port=6432 user=postgres dbname=console" -Atqc "drop servers postgres_server"
-\! sleep 1
+\! psql "host=localhost port=6432 user=postgres dbname=console" -Atqc "drop servers postgres_server with (wait)"
 select pg_backend_pid() <> :old_pid as switched;
 /* before */ EXECUTE /* name */ exec_expr /* args */ (2, $$я;')$$);
 

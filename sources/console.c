@@ -217,7 +217,7 @@ static inline int od_console_show_help(machine_msg_t *stream)
 		"\tSET key=arg\n"
 		"\tALTER SYSTEM SET key = value|RESET key|RESET ALL\n"
 		"\tCREATE <module_path>\n"
-		"\tDROP SERVERS [storage]|MODULE <servers>|<module>";
+		"\tDROP SERVERS [storage] [WITH (WAIT)]|MODULE <servers>|<module>";
 	stream = kiwi_be_write_notice_console_usage(stream, message);
 
 	int rc = kiwi_be_write_complete(stream, "SHOW", 5);
@@ -3053,13 +3053,66 @@ static inline od_retcode_t od_console_drop_server(od_route_t *route,
 	return OK_RESPONSE;
 }
 
+typedef struct {
+	const char *storage;
+	int pending;
+} od_console_drop_wait_t;
+
+static inline int od_console_count_offline_server(od_server_t *server,
+						  void **argv)
+{
+	od_console_drop_wait_t *wait = argv[0];
+	if (server->offline) {
+		wait->pending++;
+	}
+	return 0;
+}
+
+static inline int od_console_count_offline_route(od_route_t *route,
+						 void **argv)
+{
+	od_console_drop_wait_t *wait = argv[0];
+	if (wait->storage != NULL &&
+	    strcmp(route->rule->storage->name, wait->storage) != 0) {
+		return 0;
+	}
+
+	od_route_lock(route);
+	wait->pending += atomic_load(&route->offline_server_closes);
+	od_route_server_pool_foreach_locked(
+		route, OD_SERVER_ACTIVE, od_console_count_offline_server, argv);
+	od_route_server_pool_foreach_locked(
+		route, OD_SERVER_IDLE, od_console_count_offline_server, argv);
+	od_route_unlock(route);
+	return 0;
+}
+
+static inline void od_console_wait_for_dropped_servers(od_router_t *router,
+						       const char *storage)
+{
+	od_console_drop_wait_t wait = { .storage = storage };
+	void *argv[] = { &wait };
+
+	for (;;) {
+		wait.pending = 0;
+		od_router_foreach(router, od_console_count_offline_route, argv);
+		if (wait.pending == 0) {
+			return;
+		}
+		machine_sleep(10);
+	}
+}
+
 static inline od_retcode_t od_console_drop_servers(od_client_t *client,
-						   const char *storage)
+						   const char *storage, int wait)
 {
 	od_router_t *router = client->global->router;
 
 	void *argv[] = { (void *)storage };
 	od_router_foreach(router, od_console_drop_server, argv);
+	if (wait) {
+		od_console_wait_for_dropped_servers(router, storage);
+	}
 	return OK_RESPONSE;
 }
 
@@ -3305,7 +3358,8 @@ int od_console_query(od_client_t *client, od_tuple_table_slot_t *tts,
 		od_console_drop_stmt_t *n = (od_console_drop_stmt_t *)ast;
 		switch (n->target) {
 		case OD_CONSOLE_DROP_SERVERS:
-			rc = od_console_drop_servers(client, n->storage);
+			rc = od_console_drop_servers(client, n->storage,
+						     n->wait);
 			break;
 		default:
 			goto bad_query;

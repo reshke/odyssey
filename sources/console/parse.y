@@ -134,6 +134,8 @@ typedef int od_console_yyltype_t;
 
 /* drop targets */
 %token KW_SERVERS
+%token KW_WITH
+%token KW_WAIT
 
 /* alter_system helpers */
 %token KW_SYSTEM
@@ -156,6 +158,7 @@ typedef int od_console_yyltype_t;
 %type <str> col_id
 %type <str> opt_show_arg
 %type <str> opt_drop_storage
+%type <ival> opt_drop_wait
 
 %destructor { /* arena-allocated, no-op */ } <str>
 %destructor { od_console_node_free($$); } <node>
@@ -384,16 +387,17 @@ set_value:
 	;
 
 /*
- * DROP SERVERS [storage]
+ * DROP SERVERS [storage] [WITH (WAIT)]
  */
 drop_stmt:
-	  KW_DROP KW_SERVERS opt_drop_storage
+	  KW_DROP KW_SERVERS opt_drop_storage opt_drop_wait
 		{
 			od_console_drop_stmt_t *n =
 				ALLOC_NODE(ctx, drop, OD_CONSOLE_NODE_TYPE_DROP_STMT);
 			if (n == NULL) YYABORT;
 			n->target = OD_CONSOLE_DROP_SERVERS;
 			n->storage = $3; $3 = NULL;
+			n->wait = $4;
 			$$ = (od_console_node_t *)n;
 		}
 	| KW_RECONNECT opt_drop_storage
@@ -403,6 +407,7 @@ drop_stmt:
 			if (n == NULL) YYABORT;
 			n->target = OD_CONSOLE_DROP_SERVERS;
 			n->storage = $2; $2 = NULL;
+			n->wait = 0;
 			$$ = (od_console_node_t *)n;
 		}
 	;
@@ -411,6 +416,11 @@ opt_drop_storage:
 	  %empty  { $$ = NULL; }
 	| col_id  { $$ = $1; $1 = NULL; }
 	| SCONST  { $$ = $1; $1 = NULL; }
+	;
+
+opt_drop_wait:
+	  %empty  { $$ = 0; }
+	| KW_WITH '(' KW_WAIT ')' { $$ = 1; }
 	;
 
 /*

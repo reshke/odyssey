@@ -60,6 +60,8 @@ struct od_server {
 	/* do not set this field directly, use od_server_attach_client */
 	od_client_t *client;
 	od_route_t *route;
+	/* Keeps its route accounted until an offline server is freed. */
+	od_route_t *offline_close_route;
 	/* A counted connection may leave its pool before its socket is closed. */
 	bool stats_connected;
 

@@ -297,6 +297,21 @@ static inline int od_router_expire_server_tick_cb(od_server_t *server,
 	return 0;
 }
 
+static inline int od_router_expire_offline_server_cb(od_server_t *server,
+						     void **argv)
+{
+	if (!server->offline) {
+		return 0;
+	}
+
+	od_list_t *expire_list = argv[0];
+	int *count = argv[1];
+	od_server_set_pool_state(server, OD_SERVER_UNDEF);
+	od_list_append(expire_list, &server->link);
+	(*count)++;
+	return 0;
+}
+
 static inline int od_router_expire_cb(od_route_t *route, void **argv)
 {
 	od_route_lock(route);
@@ -316,6 +331,14 @@ static inline int od_router_expire_cb(od_route_t *route, void **argv)
 	int server_lifetime_disabled = route->rule->server_lifetime_us == 0;
 
 	if (pool_ttl_disabled && server_lifetime_disabled) {
+		int *count = argv[1];
+		int count_before = *count;
+		od_route_server_pool_foreach_locked(
+			route, OD_SERVER_IDLE,
+			od_router_expire_offline_server_cb, argv);
+		if (*count != count_before) {
+			od_route_signal_locked(route, NULL);
+		}
 		od_route_unlock(route);
 		return 0;
 	}
@@ -605,7 +628,8 @@ static inline int od_router_gc_cb(od_route_t *route, void **argv)
 		route, 1 /* only for this route's db.user */);
 	int nclients = od_client_pool_total(&route->client_pool);
 
-	if (nservers > 0 || nclients > 0) {
+	if (nservers > 0 || nclients > 0 ||
+	    atomic_load(&route->offline_server_closes) > 0) {
 		goto done;
 	}
 

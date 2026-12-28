@@ -343,6 +343,10 @@ static void test_drop_servers(void)
 	test(strcmp(parse_ok("DROP SERVERS"), "(drop servers)") == 0);
 	test(strcmp(parse_ok("drop servers"), "(drop servers)") == 0);
 	test(strcmp(parse_ok("DROP SERVERS;"), "(drop servers)") == 0);
+	test(strcmp(parse_ok("DROP SERVERS WITH (WAIT)"),
+		    "(drop servers with (wait))") == 0);
+	test(strcmp(parse_ok("DROP SERVERS postgres_server WITH (WAIT)"),
+		    "(drop servers postgres_server with (wait))") == 0);
 }
 
 static void test_alter_system_set(void)
