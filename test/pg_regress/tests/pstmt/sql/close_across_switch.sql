@@ -4,11 +4,10 @@
 select 1 as v \parse close_pstmt
 \close_prepared close_pstmt
 
--- move to another backend: terminate the current one directly in
--- postgres and wait for it to exit; the next query gets another backend
+-- move to another backend by dropping pooled server connections
 select pg_backend_pid() as old_pid \gset
-\setenv OLD_PID :old_pid
-\! psql "host=localhost port=5432 user=postgres dbname=postgres" -Atqc "select pg_terminate_backend($OLD_PID, 10000)"
+\! psql "host=localhost port=6432 user=postgres dbname=console" -Atqc "drop servers postgres_server"
+\! sleep 1
 select pg_backend_pid() <> :old_pid as switched;
 
 \bind_named close_pstmt
@@ -17,8 +16,8 @@ select pg_backend_pid() <> :old_pid as switched;
 select 2 as v \parse close_pstmt
 
 select pg_backend_pid() as old_pid \gset
-\setenv OLD_PID :old_pid
-\! psql "host=localhost port=5432 user=postgres dbname=postgres" -Atqc "select pg_terminate_backend($OLD_PID, 10000)"
+\! psql "host=localhost port=6432 user=postgres dbname=console" -Atqc "drop servers postgres_server"
+\! sleep 1
 select pg_backend_pid() <> :old_pid as switched;
 
 \bind_named close_pstmt
