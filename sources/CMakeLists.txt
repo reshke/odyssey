@@ -96,6 +96,7 @@ set(od_src
     router.c
     relay.c
     virtual.c
+    guc.c
     global.c
     system.c
     stream.c

@@ -30,17 +30,12 @@
 #include <tuple_table_slot.h>
 #include <console.h>
 #include <virtual.h>
+#include <guc.h>
 #include <analyze.h>
 
-#define APPLICATION_NAME_STR "application_name"
-#define ODYSSEY_TARGET_SESSION_ATTRS_STR "odyssey.target_session_attrs"
-#define ODYSSEY_EXECUTE_ON_HOST_STR "odyssey.execute_on_host"
 #define ODYSSEY_PIN_BACKEND "odyssey.pin_backend"
 #define ODYSSEY_RWR_CONSISTENT "odyssey.rwr_consistent"
 #define ODYSSEY_OPPORTUNISTIC_ACQUIRE "odyssey.opportunistic_acquire"
-#define ODYSSEY_POOLING_MODE "odyssey.pooling_mode"
-#define ODYSSEY_VERSION_STR "odyssey.version"
-#define ODYSSEY_PARSER_MODE "odyssey.parser_mode"
 #define PROCESSED_BY_ODYSSEY_STR "processed virtually by odyssey"
 /* the formatted virtual ErrorResponse message buffer */
 #define VIRTUAL_ERROR_BUF_SIZE 128
@@ -89,8 +84,8 @@ void virtual_portal_free(od_virtual_portal_t *portal)
 	}
 }
 
-static void virtual_portal_query_iov_add(od_virtual_portal_t *portal,
-					 const char *data, size_t len)
+void od_virtual_portal_query_iov_add(od_virtual_portal_t *portal,
+				     const char *data, size_t len)
 {
 	if (len == 0) {
 		return;
@@ -108,7 +103,7 @@ static void virtual_portal_query_iov_add(od_virtual_portal_t *portal,
 /*
  * the NOTICE the virtual GUC processing prepends to its answers
  */
-static int virtual_portal_set_notice(od_virtual_portal_t *portal)
+int od_virtual_portal_set_notice(od_virtual_portal_t *portal)
 {
 	if (portal->notice != NULL) {
 		return 0;
@@ -125,8 +120,7 @@ static int virtual_portal_set_notice(od_virtual_portal_t *portal)
 }
 
 /* the CommandComplete for the virtually executed command */
-static int virtual_portal_set_complete(od_virtual_portal_t *portal,
-				       const char *tag)
+int od_virtual_portal_set_complete(od_virtual_portal_t *portal, const char *tag)
 {
 	machine_msg_t *msg = kiwi_be_write_command_complete(NULL, tag);
 	if (msg == NULL) {
@@ -142,12 +136,12 @@ static int virtual_portal_is_error(const od_virtual_portal_t *portal)
 	return portal->error != NULL;
 }
 
-__attribute__((format(printf, 4, 5))) static int
-virtual_portal_set_errorf(od_virtual_portal_t *portal, const char *sqlstate,
-			  const char *hint, const char *fmt, ...)
+__attribute__((format(printf, 4, 5))) int
+od_virtual_portal_set_errorf(od_virtual_portal_t *portal, const char *sqlstate,
+			     const char *hint, const char *fmt, ...)
 {
 	/* a virtually processed answer always leads with the NOTICE */
-	if (virtual_portal_set_notice(portal) != 0) {
+	if (od_virtual_portal_set_notice(portal) != 0) {
 		return -1;
 	}
 
@@ -178,7 +172,7 @@ static int virtual_portal_reject_guc(od_virtual_portal_t *portal,
 				     const char *option_value,
 				     size_t option_value_len)
 {
-	return virtual_portal_set_errorf(
+	return od_virtual_portal_set_errorf(
 		portal, KIWI_INVALID_PARAMETER_VALUE, NULL,
 		"invalid value for parameter \"%s\": \"%.*s\"", guc_name,
 		(int)option_value_len, option_value);
@@ -220,48 +214,6 @@ static int virtual_portal_set_str_column(od_virtual_portal_t *portal,
 	return 0;
 }
 
-static od_frontend_status_t process_set_appname(od_client_t *client,
-						const od_query_ctx_t *ctx,
-						od_virtual_portal_t *portal)
-{
-	int rc;
-	char original_appname[64];
-	size_t len = od_min(strlen(ctx->s2), sizeof(original_appname));
-	snprintf(original_appname, sizeof(original_appname), "%s", ctx->s2);
-
-	char peer_name[KIWI_MAX_VAR_SIZE];
-	rc = od_getpeername(client->io.io, peer_name, sizeof(peer_name), 1, 0);
-	if (rc != 0) {
-		od_gerror(client, client->server,
-			  "can't get peer name, errno = %d (%s)",
-			  mm_errno_get(), strerror(mm_errno_get()));
-		goto error;
-	}
-
-	if (client->server == NULL) {
-		/* we will write to server - need to attach if not yet */
-		return OD_ATTACH;
-	}
-
-	char suffix[KIWI_MAX_VAR_SIZE];
-	od_snprintf(suffix, sizeof(suffix), " - %s", peer_name);
-
-	char appname[64];
-	int appname_len = od_concat_prefer_right(appname, sizeof(appname),
-						 original_appname, len, suffix,
-						 strlen(suffix));
-
-	od_snprintf(portal->query_storage, sizeof(portal->query_storage),
-		    "set application_name to \'%.*s\';", appname_len, appname);
-	virtual_portal_query_iov_add(portal, portal->query_storage,
-				     strlen(portal->query_storage) + 1);
-	return OD_SKIP;
-
-error:
-	/* can't handle, let pg do plain version of the query */
-	return OD_OK;
-}
-
 static od_frontend_status_t build_set_generic_bool(od_client_t *client,
 						   const od_query_ctx_t *ctx,
 						   od_virtual_portal_t *portal,
@@ -295,144 +247,10 @@ static od_frontend_status_t build_set_generic_bool(od_client_t *client,
 		 "processed virtual bool GUC %.*s", (int)option_value_len,
 		 option_value);
 
-	if (virtual_portal_set_notice(portal) != 0) {
+	if (od_virtual_portal_set_notice(portal) != 0) {
 		return OD_EOOM;
 	}
-	if (virtual_portal_set_complete(portal, "SET") != 0) {
-		return OD_EOOM;
-	}
-	return OD_SKIP;
-}
-
-static od_frontend_status_t build_set_tsa(od_client_t *client,
-					  const od_query_ctx_t *ctx,
-					  od_virtual_portal_t *portal)
-{
-	const char *option_value;
-	size_t option_value_len;
-	od_server_t *server;
-	od_instance_t *instance = client->global->instance;
-
-	server = client->server;
-
-	option_value = ctx->s2;
-	option_value_len = strlen(option_value);
-
-	/* for now, very straightforward logic, as there is only one supported param */
-	if (option_value_len == strlen("read-only") &&
-	    strncasecmp(option_value, "read-only", option_value_len) == 0) {
-		kiwi_vars_set(&client->vars,
-			      KIWI_VAR_ODYSSEY_TARGET_SESSION_ATTRS,
-			      "read-only", strlen("read-only"));
-	} else if (option_value_len == strlen("read-write") &&
-		   strncasecmp(option_value, "read-write", option_value_len) ==
-			   0) {
-		kiwi_vars_set(&client->vars,
-			      KIWI_VAR_ODYSSEY_TARGET_SESSION_ATTRS,
-			      "read-write", strlen("read-write"));
-	} else if (option_value_len == strlen("any") &&
-		   strncasecmp(option_value, "any", option_value_len) == 0) {
-		kiwi_vars_set(&client->vars,
-			      KIWI_VAR_ODYSSEY_TARGET_SESSION_ATTRS, "any",
-			      strlen("any"));
-	} else if (option_value_len == strlen("prefer-standby") &&
-		   strncasecmp(option_value, "prefer-standby",
-			       option_value_len) == 0) {
-		kiwi_vars_set(&client->vars,
-			      KIWI_VAR_ODYSSEY_TARGET_SESSION_ATTRS,
-			      "prefer-standby", strlen("prefer-standby"));
-	} else {
-		od_debug(&instance->logger, client, server,
-			 "unsupported tsa hint %.*s", (int)option_value_len,
-			 option_value);
-
-		if (virtual_portal_reject_guc(
-			    portal, ODYSSEY_TARGET_SESSION_ATTRS_STR,
-			    option_value, option_value_len) != 0) {
-			return OD_EOOM;
-		}
-		return OD_SKIP;
-	}
-
-	od_debug(&instance->logger, client, server, "parsed tsa hint %.*s",
-		 (int)option_value_len, option_value);
-
-	if (virtual_portal_set_notice(portal) != 0) {
-		return OD_EOOM;
-	}
-	if (virtual_portal_set_complete(portal, "SET") != 0) {
-		return OD_EOOM;
-	}
-	return OD_SKIP;
-}
-
-/*
- * SET odyssey.execute_on_host TO 'host[:port]' - attach only to this storage
- * host, bypassing balancing; empty value (or DEFAULT) resets the hint
- */
-static od_frontend_status_t
-build_set_execute_on_host(od_client_t *client, const od_query_ctx_t *ctx,
-			  od_virtual_portal_t *portal)
-{
-	od_instance_t *instance = client->global->instance;
-	const char *value = ctx->s2;
-	size_t value_len = strlen(value);
-
-	if (value_len == 0) {
-		od_address_destroy(&client->execute_on_host);
-		od_address_init(&client->execute_on_host);
-
-		od_debug(&instance->logger, client, client->server,
-			 "execute_on_host hint is reset");
-
-		if (virtual_portal_set_notice(portal) != 0) {
-			return OD_EOOM;
-		}
-		if (virtual_portal_set_complete(portal, "SET") != 0) {
-			return OD_EOOM;
-		}
-		return OD_SKIP;
-	}
-
-	od_address_t *addrs = NULL;
-	size_t count = 0;
-	if (od_parse_addresses(value, &addrs, &count) != OK_RESPONSE) {
-		if (virtual_portal_reject_guc(portal,
-					      ODYSSEY_EXECUTE_ON_HOST_STR,
-					      value, value_len) != 0) {
-			return OD_EOOM;
-		}
-		return OD_SKIP;
-	}
-
-	if (count != 1 || !od_frontend_host_is_known(client, &addrs[0])) {
-		for (size_t i = 0; i < count; ++i) {
-			od_address_destroy(&addrs[i]);
-		}
-		od_free(addrs);
-
-		od_debug(&instance->logger, client, client->server,
-			 "unknown execute_on_host %.*s", (int)value_len, value);
-
-		if (virtual_portal_reject_guc(portal,
-					      ODYSSEY_EXECUTE_ON_HOST_STR,
-					      value, value_len) != 0) {
-			return OD_EOOM;
-		}
-		return OD_SKIP;
-	}
-
-	/* od_address_move destroys the previous value */
-	od_address_move(&client->execute_on_host, &addrs[0]);
-	od_free(addrs);
-
-	od_debug(&instance->logger, client, client->server,
-		 "parsed execute_on_host hint %.*s", (int)value_len, value);
-
-	if (virtual_portal_set_notice(portal) != 0) {
-		return OD_EOOM;
-	}
-	if (virtual_portal_set_complete(portal, "SET") != 0) {
+	if (od_virtual_portal_set_complete(portal, "SET") != 0) {
 		return OD_EOOM;
 	}
 	return OD_SKIP;
@@ -442,53 +260,23 @@ static od_frontend_status_t process_vset(od_client_t *client,
 					 const od_query_ctx_t *ctx,
 					 od_virtual_portal_t *portal)
 {
-	od_instance_t *instance = client->global->instance;
-	if (strcmp(ctx->s1, ODYSSEY_PARSER_MODE) == 0 &&
-	    instance->config.virtual_processing) {
-		int mode;
-		if (strcmp(ctx->s2, "full") == 0) {
-			mode = OD_CONFIG_QUERY_PARSING_MODE_FULL;
-		} else if (strcmp(ctx->s2, "mini") == 0) {
-			mode = OD_CONFIG_QUERY_PARSING_MODE_MINIMAL;
-		} else if (strcmp(ctx->s2, "disabled") == 0) {
-			int rc = virtual_portal_set_errorf(
-				portal, KIWI_FEATURE_NOT_SUPPORTED,
-				"Use query_parsing_mode disabled in the Odyssey configuration.",
-				"disabling the SQL parser for a session is not supported");
-			return rc == 0 ? OD_SKIP : OD_EOOM;
-		} else if (ctx->s2[0] == '\0') {
-			mode = -1;
-		} else {
-			int rc = virtual_portal_reject_guc(
-				portal, ctx->s1, ctx->s2, strlen(ctx->s2));
-			return rc == 0 ? OD_SKIP : OD_EOOM;
-		}
-		if (virtual_portal_set_notice(portal) != 0 ||
-		    virtual_portal_set_complete(portal, "SET") != 0) {
-			return OD_EOOM;
-		}
-		client->parser_mode = mode;
+	od_guc_action_t action;
+	if (od_guc_set(client, ctx, portal, &action) != OK_RESPONSE) {
+		return OD_EOOM;
+	}
+	if (action == OD_GUC_INVALID) {
+		int rc = virtual_portal_reject_guc(portal, ctx->s1, ctx->s2,
+						   strlen(ctx->s2));
+		return rc == 0 ? OD_SKIP : OD_EOOM;
+	}
+	if (action == OD_GUC_ATTACH) {
+		return OD_ATTACH;
+	}
+	if (action == OD_GUC_REPLY) {
 		return OD_SKIP;
 	}
 
-	if (strcmp(ctx->s1, APPLICATION_NAME_STR) == 0) {
-		if (client->rule->application_name_add_host) {
-			return process_set_appname(client, ctx, portal);
-		}
-	}
-
-	if (strcmp(ctx->s1, ODYSSEY_TARGET_SESSION_ATTRS_STR) == 0) {
-		if (instance->config.virtual_processing) {
-			return build_set_tsa(client, ctx, portal);
-		}
-	}
-
-	if (strcmp(ctx->s1, ODYSSEY_EXECUTE_ON_HOST_STR) == 0) {
-		if (instance->config.virtual_processing) {
-			return build_set_execute_on_host(client, ctx, portal);
-		}
-	}
-
+	od_instance_t *instance = client->global->instance;
 	if (strcmp(ctx->s1, ODYSSEY_PIN_BACKEND) == 0) {
 		if (instance->config.virtual_processing) {
 			return build_set_generic_bool(
@@ -519,101 +307,32 @@ static od_frontend_status_t process_vset(od_client_t *client,
 		}
 	}
 
-	if (strcmp(ctx->s1, ODYSSEY_POOLING_MODE) == 0) {
-		if (instance->config.virtual_processing) {
-			if (virtual_portal_set_errorf(
-				    portal, KIWI_CANT_CHANGE_RUNTIME_PARAM,
-				    NULL,
-				    "parameter \"%s\" cannot be changed now",
-				    ctx->s1) != 0) {
-				return OD_EOOM;
-			}
-			return OD_SKIP;
-		}
-	}
-
 	return OD_OK;
 }
 
-static od_frontend_status_t build_show_str(od_client_t *client,
-					   od_virtual_portal_t *portal,
-					   const char *name, const char *value)
+int od_virtual_portal_show_str(od_virtual_portal_t *portal, const char *name,
+			       const char *value)
 {
-	(void)client;
-
 	if (virtual_portal_set_str_column(portal, name, value) != 0) {
-		return OD_EOOM;
+		return NOT_OK_RESPONSE;
 	}
 
-	if (virtual_portal_set_notice(portal) != 0) {
-		return OD_EOOM;
+	if (od_virtual_portal_set_notice(portal) != 0) {
+		return NOT_OK_RESPONSE;
 	}
-	if (virtual_portal_set_complete(portal, "SHOW") != 0) {
-		return OD_EOOM;
+	if (od_virtual_portal_set_complete(portal, "SHOW") != 0) {
+		return NOT_OK_RESPONSE;
 	}
-	return OD_SKIP;
+	return OK_RESPONSE;
 }
 
-static od_frontend_status_t process_show_tsa(od_client_t *client,
-					     od_virtual_portal_t *portal)
-{
-	od_target_session_attrs_t tsa = od_tsa_get_effective(client);
-	const char *val = od_target_session_attrs_to_str(tsa);
-
-	return build_show_str(client, portal, ODYSSEY_TARGET_SESSION_ATTRS_STR,
-			      val);
-}
-
-static od_frontend_status_t
-process_show_execute_on_host(od_client_t *client, od_virtual_portal_t *portal)
-{
-	char addr[256] = "";
-
-	if (client->execute_on_host.host != NULL) {
-		od_address_to_str(&client->execute_on_host, addr,
-				  sizeof(addr) - 1);
-	}
-
-	return build_show_str(client, portal, ODYSSEY_EXECUTE_ON_HOST_STR,
-			      addr);
-}
-
-static od_frontend_status_t process_show_bool_guc(od_client_t *client,
-						  od_virtual_portal_t *portal,
+static od_frontend_status_t process_show_bool_guc(od_virtual_portal_t *portal,
 						  const char *name, bool val)
 {
-	return build_show_str(client, portal, name, val ? "on" : "off");
-}
-
-static od_frontend_status_t
-process_show_pooling_mode(od_client_t *client, od_virtual_portal_t *portal)
-{
-	const char *mode;
-
-	switch (client->rule->pool->pool_type) {
-	case OD_RULE_POOL_SESSION:
-		mode = "session";
-		break;
-	case OD_RULE_POOL_TRANSACTION:
-		mode = "transaction";
-		break;
-	case OD_RULE_POOL_STATEMENT:
-		mode = "statement";
-		break;
-	default:
-		mode = "unknown";
-		break;
-	}
-
-	return build_show_str(client, portal, ODYSSEY_POOLING_MODE, mode);
-}
-
-static od_frontend_status_t process_show_version(od_client_t *client,
-						 od_virtual_portal_t *portal)
-{
-	char data[128];
-	od_format_version_string(data, sizeof(data));
-	return build_show_str(client, portal, ODYSSEY_VERSION_STR, data);
+	return od_virtual_portal_show_str(portal, name, val ? "on" : "off") ==
+			       OK_RESPONSE ?
+		       OD_SKIP :
+		       OD_EOOM;
 }
 
 static od_frontend_status_t process_vshow(od_client_t *client,
@@ -621,35 +340,24 @@ static od_frontend_status_t process_vshow(od_client_t *client,
 					  od_virtual_portal_t *portal)
 {
 	od_instance_t *instance = client->global->instance;
-	if (strcmp(ctx->s1, ODYSSEY_PARSER_MODE) == 0 &&
-	    instance->config.virtual_processing) {
-		static const char *names[] = { "disabled", "mini", "full" };
-		return build_show_str(client, portal, ctx->s1,
-				      names[od_query_parser_mode(client)]);
+	bool handled;
+	if (od_guc_show(client, ctx->s1, portal, &handled) != OK_RESPONSE) {
+		return OD_EOOM;
 	}
-
-	if (strcmp(ctx->s1, ODYSSEY_TARGET_SESSION_ATTRS_STR) == 0) {
-		if (instance->config.virtual_processing) {
-			return process_show_tsa(client, portal);
-		}
-	}
-
-	if (strcmp(ctx->s1, ODYSSEY_EXECUTE_ON_HOST_STR) == 0) {
-		if (instance->config.virtual_processing) {
-			return process_show_execute_on_host(client, portal);
-		}
+	if (handled) {
+		return OD_SKIP;
 	}
 
 	if (strcmp(ctx->s1, ODYSSEY_PIN_BACKEND) == 0) {
 		if (instance->config.virtual_processing) {
-			return process_show_bool_guc(client, portal, ctx->s1,
+			return process_show_bool_guc(portal, ctx->s1,
 						     client->backend_pin);
 		}
 	}
 
 	if (strcmp(ctx->s1, ODYSSEY_RWR_CONSISTENT) == 0) {
 		if (instance->config.virtual_processing) {
-			return process_show_bool_guc(client, portal, ctx->s1,
+			return process_show_bool_guc(portal, ctx->s1,
 						     client->rwr_consistent);
 		}
 	}
@@ -657,20 +365,7 @@ static od_frontend_status_t process_vshow(od_client_t *client,
 	if (strcmp(ctx->s1, ODYSSEY_OPPORTUNISTIC_ACQUIRE) == 0) {
 		if (instance->config.virtual_processing) {
 			return process_show_bool_guc(
-				client, portal, ctx->s1,
-				client->opportunistic_acquire);
-		}
-	}
-
-	if (strcmp(ctx->s1, ODYSSEY_POOLING_MODE) == 0) {
-		if (instance->config.virtual_processing) {
-			return process_show_pooling_mode(client, portal);
-		}
-	}
-
-	if (strcmp(ctx->s1, ODYSSEY_VERSION_STR) == 0) {
-		if (instance->config.virtual_processing) {
-			return process_show_version(client, portal);
+				portal, ctx->s1, client->opportunistic_acquire);
 		}
 	}
 
@@ -731,13 +426,14 @@ static od_frontend_status_t process_vexec(od_client_t *client,
 
 	static const char name_separator[] = " ";
 	static const char query_terminator[] = "";
-	virtual_portal_query_iov_add(portal, query, start);
-	virtual_portal_query_iov_add(portal, name_separator,
-				     sizeof(name_separator) - 1);
-	virtual_portal_query_iov_add(portal, pstmt->name, strlen(pstmt->name));
-	virtual_portal_query_iov_add(portal, query + end, query_len - end);
-	virtual_portal_query_iov_add(portal, query_terminator,
-				     sizeof(query_terminator));
+	od_virtual_portal_query_iov_add(portal, query, start);
+	od_virtual_portal_query_iov_add(portal, name_separator,
+					sizeof(name_separator) - 1);
+	od_virtual_portal_query_iov_add(portal, pstmt->name,
+					strlen(pstmt->name));
+	od_virtual_portal_query_iov_add(portal, query + end, query_len - end);
+	od_virtual_portal_query_iov_add(portal, query_terminator,
+					sizeof(query_terminator));
 
 	return OD_SKIP;
 }
@@ -768,7 +464,7 @@ static od_frontend_status_t process_vdeallocate(od_client_t *client,
 		command = "DEALLOCATE";
 	}
 
-	if (virtual_portal_set_complete(portal, command) != 0) {
+	if (od_virtual_portal_set_complete(portal, command) != 0) {
 		return OD_EOOM;
 	}
 	return OD_SKIP;
@@ -802,7 +498,7 @@ static od_frontend_status_t process_vbegin(od_client_t *client,
 		return OD_OK;
 	}
 
-	if (virtual_portal_set_complete(portal, "BEGIN") != 0) {
+	if (od_virtual_portal_set_complete(portal, "BEGIN") != 0) {
 		return OD_EOOM;
 	}
 	if (od_client_pending_begin_set(client, query) != 0) {
@@ -925,7 +621,7 @@ od_frontend_status_t try_virtual_process_query(od_client_t *client,
 	od_frontend_status_t status;
 
 	status = od_sql_analyze(client, ctx, &portal->error);
-	if (status == OD_SKIP && virtual_portal_set_notice(portal) != 0) {
+	if (status == OD_SKIP && od_virtual_portal_set_notice(portal) != 0) {
 		status = OD_EOOM;
 	}
 	if (status != OD_OK) {

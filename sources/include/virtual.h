@@ -66,6 +66,17 @@ static inline int od_portal_has_query(const od_virtual_portal_t *portal)
 
 void virtual_portal_init(od_virtual_portal_t *portal);
 void virtual_portal_free(od_virtual_portal_t *portal);
+void od_virtual_portal_query_iov_add(od_virtual_portal_t *portal,
+				     const char *data, size_t len);
+int od_virtual_portal_set_notice(od_virtual_portal_t *portal);
+int od_virtual_portal_set_complete(od_virtual_portal_t *portal,
+				   const char *tag);
+int od_virtual_portal_set_errorf(od_virtual_portal_t *portal,
+				 const char *sqlstate, const char *hint,
+				 const char *fmt, ...)
+	__attribute__((format(printf, 4, 5)));
+int od_virtual_portal_show_str(od_virtual_portal_t *portal, const char *name,
+			       const char *value);
 
 od_frontend_status_t
 od_virtual_portal_write_reply(od_client_t *client,
